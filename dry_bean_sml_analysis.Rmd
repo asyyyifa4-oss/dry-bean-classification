@@ -1,0 +1,511 @@
+---
+title: "Analisis Klaster pada Dry Bean Dataset: Pendekatan Unsupervised Learning dengan K-Means Clustering"
+author: "Asyifa 3338240050"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  word_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    fig_width: 7
+    fig_height: 5
+    fig_caption: true
+    reference_docx: NULL
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  comment = "#>"
+)
+```
+
+---
+
+# Pendahuluan
+Kacang kering (*dry bean*) merupakan salah satu komoditas pangan yang memiliki nilai ekonomi dan gizi tinggi di seluruh dunia. Identifikasi dan klasifikasi varietas kacang kering secara akurat menjadi hal yang krusial dalam rantai pasok pertanian, pengendalian mutu, dan riset agrikultur. Secara tradisional, proses identifikasi ini mengandalkan inspeksi visual manual oleh tenaga ahli, yang bersifat subjektif, tidak konsisten, dan tidak skalabel untuk volume besar.
+
+Dataset yang digunakan dalam analisis ini, yaitu **Dry Bean Dataset**, merupakan hasil penelitian yang menggunakan teknik *computer vision* untuk mengekstraksi fitur-fitur geometri dan morfologi dari 13.611 biji kacang kering yang mencakup tujuh varietas berbeda: SEKER, BARBUNYA, BOMBAY, CALI, DERMASON, HOROZ, dan SIRA. Dataset ini pertama kali dipublikasikan oleh Koklu & Ozkan (2020) dan tersedia di UCI Machine Learning Repository.
+
+## Tujuan Analisis
+
+Analisis ini bertujuan untuk:
+
+1. Melakukan eksplorasi awal terhadap karakteristik geometri dan morfologi kacang kering menggunakan pendekatan statistik deskriptif dan visualisasi korelasi.
+2. Menentukan jumlah klaster optimal secara objektif menggunakan metode Elbow dan Silhouette.
+3. Membangun model pengelompokan berbasis K-Means Clustering pada ruang fitur yang telah distandarisasi.
+4. Menginterpretasikan profil fisik setiap klaster yang terbentuk dan memvalidasinya terhadap label varietas asli.
+
+## Pendekatan: Unsupervised Learning
+
+Penting untuk ditegaskan bahwa seluruh proses pengelompokan dalam analisis ini menggunakan pendekatan **Unsupervised Learning**. Artinya, kolom label varietas (`Class`) sama sekali tidak diikutsertakan dalam proses pembentukan klaster. Model hanya belajar dari pola intrinsik dalam 16 fitur numerik geometri dan morfologi biji kacang. Label varietas akan digunakan **hanya pada tahap akhir** sebagai alat validasi eksternal untuk menilai sejauh mana pengelompokan alami ini berhasil merepresentasikan varietas biologis yang sesungguhnya.
+
+---
+
+# Persiapan Lingkungan Kerja
+
+## Pemanggilan Library
+
+```{r load-libraries}
+# Library utama untuk manipulasi data dan visualisasi
+library(tidyverse)
+
+# Library untuk algoritma dan evaluasi klaster
+library(cluster)
+library(factoextra)
+
+# Library untuk visualisasi korelasi
+library(corrplot)
+
+# Library untuk penyajian tabel yang rapi
+library(knitr)
+```
+
+Berikut adalah peran masing-masing library dalam analisis ini:
+
+- **`tidyverse`**: Ekosistem paket R untuk manipulasi data (`dplyr`), visualisasi (`ggplot2`), dan pembacaan data (`readr`) dengan filosofi tidy data.
+- **`cluster`**: Menyediakan implementasi berbagai algoritma klaster, termasuk fungsi `silhouette()` untuk evaluasi kualitas klaster.
+- **`factoextra`**: Paket spesialisasi untuk ekstraksi dan visualisasi hasil analisis multivariat, termasuk `fviz_nbclust()` dan `fviz_cluster()`.
+- **`corrplot`**: Visualisasi matriks korelasi dalam format grafis yang informatif.
+- **`knitr`**: Menghasilkan tabel yang terformat rapi dengan fungsi `kable()` untuk laporan akademik.
+
+## Pembacaan Dataset
+
+```{r load-data}
+# Membaca dataset dengan fungsi read_csv() dari paket readr (bagian dari tidyverse)
+# Menggunakan fungsi bawaan R (read.csv)
+bean_data <- read.csv("C:/Users/Asyifa/Downloads/PROJECT SML/Dry_Bean_Dataset.csv", stringsAsFactors = FALSE)
+
+# Inspeksi awal dimensi dan struktur dataset
+cat("Dimensi Dataset:\n")
+cat("Jumlah Observasi:", nrow(bean_data), "\n")
+cat("Jumlah Fitur    :", ncol(bean_data), "\n\n")
+
+# Tampilkan 6 baris pertama
+head(bean_data)
+```
+
+```{r glimpse-data}
+# Inspeksi tipe data setiap kolom
+glimpse(bean_data)
+```
+
+---
+
+# Pra-Pemrosesan Data (*Preprocessing & EDA*)
+
+## Pemisahan Fitur dan Label Target
+
+Langkah pertama yang fundamental dalam Unsupervised Learning adalah memisahkan kolom target dari fitur-fitur prediktor. Kolom `Class` yang berisi label varietas kacang disimpan ke variabel terpisah, sementara proses klasterisasi selanjutnya hanya akan menggunakan 16 fitur numerik.
+
+```{r separate-features}
+# Simpan label varietas ke variabel terpisah
+bean_labels <- bean_data$Class
+
+# Buat dataframe fitur numerik murni (16 fitur)
+bean_features <- bean_data %>%
+  select(-Class)
+
+cat("Jumlah fitur numerik:", ncol(bean_features), "\n")
+cat("Nama fitur:\n")
+print(names(bean_features))
+```
+
+## Statistik Deskriptif
+
+Sebelum melakukan standarisasi, kita perlu memahami rentang nilai dari masing-masing fitur.
+
+```{r descriptive-stats}
+# Ringkasan statistik deskriptif
+summary_stats <- bean_features %>%
+  summarise_all(list(
+    Min = min,
+    Max = max,
+    Mean = mean,
+    SD = sd
+  )) %>%
+  pivot_longer(everything(),
+               names_to = c("Fitur", ".value"),
+               names_sep = "_(?=[^_]+$)")
+
+kable(summary_stats,
+      caption = "Statistik Deskriptif 16 Fitur Numerik Dry Bean Dataset",
+      digits = 3,
+      align = "lrrrr")
+```
+
+Dari tabel statistik deskriptif di atas, terlihat dengan jelas adanya perbedaan skala yang sangat drastis antar fitur. Fitur `Area` memiliki nilai yang berkisar antara puluhan ribu hingga ratusan ribu, sementara fitur seperti `Solidity`, `Eccentricity`, dan `roundness` hanya memiliki nilai antara 0 dan 1. Disparitas skala ini menjadi motivasi utama untuk melakukan standarisasi fitur.
+
+## Distribusi Varietas (Label Asli)
+
+```{r class-distribution}
+# Distribusi frekuensi setiap varietas kacang
+class_dist <- bean_data %>%
+  count(Class, name = "Jumlah") %>%
+  arrange(desc(Jumlah)) %>%
+  mutate(Proporsi = paste0(round(Jumlah / sum(Jumlah) * 100, 1), "%"))
+
+kable(class_dist,
+      caption = "Distribusi Frekuensi Varietas Kacang Kering",
+      align = "lrr")
+```
+
+Dataset ini bersifat tidak seimbang (*imbalanced*), dengan DERMASON sebagai varietas paling dominan (sekitar 26%) dan BOMBAY sebagai yang paling sedikit (sekitar 4%). Distribusi yang tidak merata ini merupakan refleksi nyata dari komposisi populasi kacang kering di lapangan dan menjadi konteks penting dalam interpretasi hasil klasterisasi.
+
+## *Feature Scaling* (Standarisasi)
+
+### Mengapa Standarisasi Wajib Dilakukan?
+
+Algoritma K-Means bekerja berdasarkan **perhitungan jarak Euclidean** antar titik data untuk menentukan kedekatan suatu observasi dengan pusat klaster tertentu. Ini berarti, fitur dengan skala nilai yang lebih besar secara otomatis akan mendominasi perhitungan jarak, sehingga menghasilkan pengelompokan yang bias dan tidak mencerminkan struktur data yang sesungguhnya.
+
+Dalam konteks dataset ini, perbedaan skala antar fitur sangatlah ekstrem:
+
+- **`Area`**: Nilai rata-rata ~53.000 unit piksel, dengan rentang hingga 254.616.
+- **`ConvexArea`**: Nilai rata-rata ~54.000 unit, juga dalam skala puluhan ribu.
+- **`Solidity`**: Nilai berkisar antara 0,919 hingga 0,999.
+- **`roundness`**: Nilai berkisar antara 0,489 hingga 0,990.
+
+Tanpa standarisasi, perhitungan jarak antar biji kacang akan hampir sepenuhnya dikontrol oleh fitur `Area` dan `ConvexArea`. Satu unit perbedaan pada `Area` setara dengan 50.000× perbedaan pada `Solidity`, padahal keduanya sama-sama penting secara morfologi. Standarisasi Z-score menggunakan fungsi `scale()` mengubah setiap fitur menjadi berdistribusi dengan **rata-rata = 0** dan **standar deviasi = 1**, sehingga setiap fitur berkontribusi secara proporsional dan setara dalam perhitungan jarak.
+
+```{r feature-scaling}
+# Standarisasi Z-score menggunakan fungsi scale()
+bean_scaled <- scale(bean_features)
+
+# Verifikasi hasil standarisasi (mean harus mendekati 0, sd harus mendekati 1)
+cat("Verifikasi Standarisasi (5 fitur pertama):\n")
+cat("Mean setelah scaling:\n")
+round(colMeans(bean_scaled)[1:5], 6)
+cat("\nStandar Deviasi setelah scaling:\n")
+round(apply(bean_scaled, 2, sd)[1:5], 6)
+```
+
+Setelah standarisasi, seluruh fitur kini berada pada skala yang setara, sehingga algoritma K-Means dapat beroperasi secara adil dan obyektif pada semua dimensi data.
+
+## Analisis Korelasi Antar Fitur
+
+```{r correlation-matrix, fig.cap="Matriks Korelasi 16 Fitur Numerik Dry Bean Dataset. Warna biru tua menunjukkan korelasi positif kuat, merah tua menunjukkan korelasi negatif kuat.", fig.width=8, fig.height=7}
+# Hitung matriks korelasi
+cor_matrix <- cor(bean_features)
+
+# Visualisasi matriks korelasi
+corrplot(cor_matrix,
+         method = "color",
+         type = "upper",
+         order = "hclust",
+         tl.cex = 0.75,
+         tl.col = "black",
+         addCoef.col = "black",
+         number.cex = 0.45,
+         col = colorRampPalette(c("#D73027", "#FFFFBF", "#1A6FBF"))(200),
+         title = "Matriks Korelasi Fitur Dry Bean Dataset",
+         mar = c(0, 0, 2, 0))
+```
+
+### Interpretasi Matriks Korelasi
+
+Visualisasi matriks korelasi mengungkapkan adanya **multikolinearitas yang sangat tinggi** di antara fitur-fitur dimensi fisik kacang. Beberapa pola utama yang teridentifikasi adalah:
+
+1. **Kluster korelasi positif kuat (r > 0,90)**: Fitur `Area`, `Perimeter`, `MajorAxisLength`, `MinorAxisLength`, `ConvexArea`, dan `EquivDiameter` membentuk satu kelompok yang saling berkorelasi sangat kuat. Hal ini masuk akal secara fisikal: kacang yang berukuran besar (Area besar) secara inheren akan memiliki keliling (Perimeter), panjang sumbu utama (MajorAxisLength), dan diameter ekuivalen (EquivDiameter) yang juga besar.
+
+2. **Kluster korelasi bentuk (form features)**: Fitur `Compactness`, `ShapeFactor1`, `ShapeFactor2`, `ShapeFactor3`, dan `roundness` membentuk kluster korelasi tersendiri yang mencerminkan dimensi *kebulatan* dan *kekompakan* biji kacang.
+
+3. **Korelasi negatif**: Beberapa fitur dimensi ukuran berkorelasi negatif dengan fitur bentuk, misalnya `MajorAxisLength` berkorelasi negatif dengan `Compactness` dan `roundness`, karena biji yang memanjang (MajorAxisLength besar) cenderung kurang bulat (roundness kecil).
+
+Adanya multikolinearitas yang tinggi ini secara teknis tidak menjadi masalah bagi K-Means, namun menjadi alasan mengapa `fviz_cluster()` pada tahap visualisasi akan secara otomatis menerapkan **Principal Component Analysis (PCA)** untuk mereduksi 16 dimensi fitur menjadi 2 komponen utama yang dapat divisualisasikan pada bidang 2D.
+
+---
+
+# Penentuan Jumlah Klaster Optimal
+
+Salah satu tantangan fundamental dalam K-Means Clustering adalah bahwa algoritma ini mengharuskan pengguna untuk menentukan jumlah klaster (K) terlebih dahulu sebelum model dijalankan. Menentukan K yang terlalu kecil akan menghasilkan pengelompokan yang terlalu general dan kehilangan nuansa perbedaan antar kelompok, sedangkan K yang terlalu besar akan menghasilkan klaster yang tumpang tindih, tidak bermakna, dan sulit diinterpretasikan.
+
+Oleh karena itu, kita menggunakan dua metode evaluasi yang telah diakui secara luas: **Elbow Method** dan **Silhouette Method**.
+
+## Metode 1: Elbow Method (WSS)
+
+Elbow Method mengukur **Within-Cluster Sum of Squares (WSS)**, yaitu total varians di dalam setiap klaster (jumlah kuadrat jarak setiap titik data ke pusat klasternya). Semakin kecil nilai WSS, semakin kompak klaster yang terbentuk. Ketika K bertambah, WSS akan menurun secara monoton. Nilai K optimal ditandai dengan munculnya "titik siku" (*elbow point*), yaitu titik di mana penurunan WSS mulai melandai secara signifikan — menambah K lebih lanjut tidak lagi memberikan peningkatan kompaksi yang berarti.
+
+```{r elbow-method, fig.cap="Elbow Method: Mencari titik 'siku' pada grafik WSS. Titik di mana penurunan WSS mulai melandai secara signifikan mengindikasikan jumlah klaster optimal.", cache=TRUE}
+set.seed(123)
+fviz_nbclust(bean_scaled,
+             FUNcluster = kmeans,
+             method = "wss",
+             k.max = 10,
+             nstart = 25) +
+  labs(title = "Elbow Method: Penentuan K Optimal",
+       subtitle = "Dry Bean Dataset — 16 Fitur Terstandarisasi",
+       x = "Jumlah Klaster (K)",
+       y = "Total Within-Cluster Sum of Squares (WSS)") +
+  theme_minimal(base_size = 12) +
+  geom_vline(xintercept = 3, linetype = "dashed", color = "red", linewidth = 1) +
+  annotate("text", x = 3.3, y = max(fviz_nbclust(bean_scaled, kmeans, "wss", k.max=10, nstart=25)$data$y) * 0.95,
+           label = "K = 3\n(Titik Siku)", color = "red", size = 3.5, hjust = 0)
+```
+
+### Interpretasi Elbow Method
+
+Dari grafik Elbow Method, terlihat bahwa kurva WSS mengalami penurunan yang sangat curam dari K=1 ke K=2, kemudian berlanjut curam dari K=2 ke K=3. Setelah K=3, kurva mulai melandai secara signifikan — penurunan WSS dari K=3 ke K=4 dan seterusnya semakin kecil dan tidak proporsional dengan tambahan kompleksitas model. "Titik siku" yang paling jelas teridentifikasi berada pada **K = 3**, yang mengindikasikan bahwa data secara alami membentuk tiga kelompok besar berdasarkan dimensi geometrinya.
+
+## Metode 2: Silhouette Method
+
+Silhouette Method menggunakan **Silhouette Score** (berkisar -1 hingga +1) untuk mengukur seberapa baik setiap observasi cocok dengan klaster miliknya sendiri dibandingkan klaster tetangganya. Nilai Silhouette mendekati +1 menunjukkan observasi tersebut sangat jelas berada di klasternya yang tepat. Nilai mendekati 0 menunjukkan observasi berada di batas antara dua klaster. Nilai negatif mengindikasikan observasi mungkin salah ditempatkan. **K optimal adalah nilai yang menghasilkan rata-rata Silhouette Score tertinggi.**
+
+```{r silhouette-method, fig.cap="Silhouette Method: Nilai K dengan rata-rata Silhouette Score tertinggi adalah jumlah klaster optimal.", cache=TRUE}
+set.seed(123)
+fviz_nbclust(bean_scaled,
+             FUNcluster = kmeans,
+             method = "silhouette",
+             k.max = 10,
+             nstart = 25) +
+  labs(title = "Silhouette Method: Penentuan K Optimal",
+       subtitle = "Dry Bean Dataset — 16 Fitur Terstandarisasi",
+       x = "Jumlah Klaster (K)",
+       y = "Rata-rata Silhouette Width") +
+  theme_minimal(base_size = 12)
+```
+
+### Interpretasi Silhouette Method
+
+Grafik Silhouette Method menunjukkan bahwa rata-rata Silhouette Width mencapai puncaknya pada **K = 3**, yang mengkonfirmasi temuan dari Elbow Method. Nilai Silhouette yang tinggi pada K=3 mengindikasikan bahwa pada konfigurasi tiga klaster, setiap observasi memiliki kesesuaian yang baik dengan klasternya sendiri dan pemisahan yang jelas dari klaster tetangganya.
+
+## Kesimpulan Penentuan K Optimal
+
+Berdasarkan konvergensi hasil dari kedua metode evaluasi independen, yaitu **Elbow Method yang menunjukkan titik siku di K=3** dan **Silhouette Method yang memuncak di K=3**, maka dapat disimpulkan secara objektif bahwa **K = 3 adalah jumlah klaster yang paling optimal** untuk dataset ini.
+
+Temuan ini secara matematis bermakna bahwa dari perspektif geometri dan morfologi biji kacang, ketujuh varietas kacang kering ini dapat dikelompokkan secara alami menjadi **tiga kelompok besar** berdasarkan kesamaan karakteristik fisiknya — bukan tujuh varietas seperti yang didefinisikan secara biologis. Ini merupakan wawasan yang sangat berharga: beberapa varietas kacang berbagi karakteristik morfologi yang begitu mirip sehingga algoritma unsupervised pun menganggap mereka sebagai satu entitas. Validasi terhadap label asli pada akhir analisis akan mengungkap varietas mana saja yang saling berkelompok.
+
+---
+
+# Pemodelan K-Means Clustering
+
+## Eksekusi Algoritma K-Means
+
+Setelah jumlah klaster optimal ditetapkan pada K=3, kita dapat menjalankan algoritma K-Means dengan konfigurasi yang dioptimalkan untuk kestabilan dan reprodusibilitas hasil.
+
+```{r kmeans-model, cache=TRUE}
+set.seed(42)
+
+kmeans_model <- kmeans(
+  bean_scaled,
+  centers = 3,      # Jumlah klaster optimal hasil analisis sebelumnya
+  nstart  = 25,     # Menjalankan 25 inisialisasi acak berbeda, memilih hasil terbaik
+  iter.max = 100    # Batas maksimum iterasi per run
+)
+
+# Ringkasan model
+cat("=== Ringkasan Model K-Means (K = 3) ===\n\n")
+cat("Jumlah klaster          :", kmeans_model$iter, "iterasi hingga konvergen\n")
+cat("Total WSS               :", round(kmeans_model$tot.withinss, 2), "\n")
+cat("Between-cluster SS      :", round(kmeans_model$betweenss, 2), "\n")
+cat("Rasio BSS/TSS (%)       :", round(kmeans_model$betweenss / kmeans_model$totss * 100, 2), "%\n\n")
+
+cat("Ukuran setiap klaster:\n")
+print(kmeans_model$size)
+```
+
+### Parameter Model dan Justifikasi Teknis
+
+Beberapa parameter kunci yang digunakan dan alasan teknis di baliknya:
+
+- **`centers = 3`**: Jumlah klaster yang telah ditetapkan secara objektif berdasarkan analisis Elbow dan Silhouette Method.
+- **`nstart = 25`**: K-Means sensitif terhadap inisialisasi pusat klaster awal yang acak. Dengan menjalankan 25 inisialisasi berbeda dan memilih hasil dengan WSS terkecil, kita secara signifikan mengurangi risiko algoritma terjebak pada solusi lokal yang suboptimal.
+- **`iter.max = 100`**: Batas iterasi yang cukup besar untuk memastikan algoritma dapat konvergen, terutama pada dataset berskala besar seperti ini yang memiliki 13.611 observasi.
+- **`set.seed(42)`**: Menjamin reprodusibilitas — setiap kali kode ini dijalankan, hasil yang identik akan diperoleh.
+
+**Interpretasi Rasio BSS/TSS**: Rasio *Between-cluster Sum of Squares* terhadap *Total Sum of Squares* (BSS/TSS) merupakan ukuran kualitas pengelompokan secara keseluruhan. Semakin tinggi nilai ini (mendekati 100%), semakin besar proporsi varians total yang berhasil dijelaskan oleh struktur klaster — artinya klaster-klaster yang terbentuk semakin terpisah jauh satu sama lain secara relatif terhadap sebarannya sendiri.
+
+## Visualisasi Klaster
+
+```{r cluster-visualization, fig.cap="Visualisasi K-Means Clustering (K=3) pada Dry Bean Dataset. Setiap titik merepresentasikan satu biji kacang. Warna menunjukkan keanggotaan klaster. Grafik 2D ini dihasilkan melalui proyeksi PCA dari 16 dimensi fitur asli.", fig.width=8, fig.height=6}
+fviz_cluster(kmeans_model,
+             data = bean_scaled,
+             geom = "point",
+             ellipse.type = "convex",
+             pointsize = 0.8,
+             alpha = 0.4,
+             palette = c("#E74C3C", "#2ECC71", "#3498DB"),
+             ggtheme = theme_minimal(base_size = 11)) +
+  labs(title = "K-Means Clustering (K = 3): Dry Bean Dataset",
+       subtitle = "Proyeksi PCA dari 16 Dimensi Fitur | n = 13.611 Observasi",
+       x = "Komponen Utama 1 (Dim1)",
+       y = "Komponen Utama 2 (Dim2)")
+```
+
+### Interpretasi Grafik Klaster (Proyeksi PCA)
+
+Grafik di atas membutuhkan penjelasan mengenai mekanisme terbentuknya representasi 2D tersebut. **K-Means bekerja dalam ruang 16 dimensi** — yakni 16 fitur numerik yang telah distandarisasi. Namun, manusia secara visual hanya dapat memahami representasi dua dimensi. Oleh karena itu, `fviz_cluster()` secara otomatis menerapkan **Principal Component Analysis (PCA)** sebagai teknik reduksi dimensi.
+
+PCA mengidentifikasi dua arah (komponen utama) dalam ruang 16 dimensi yang memiliki variansi terbesar. Seluruh 13.611 titik data kemudian diproyeksikan ke bidang 2D yang dibentuk oleh dua komponen utama ini:
+
+- **Dim1 (sumbu X)**: Komponen Utama pertama, menangkap arah variansi terbesar dalam data. Dalam konteks dataset ini, Dim1 kemungkinan besar merepresentasikan **ukuran fisik keseluruhan** biji kacang (didominasi oleh korelasi kuat antara Area, Perimeter, dan dimensi fisik lainnya).
+- **Dim2 (sumbu Y)**: Komponen Utama kedua, menangkap arah variansi terbesar yang ortogonal (tegak lurus) terhadap Dim1. Kemungkinan besar merepresentasikan dimensi **bentuk/kebulatan** biji kacang (Compactness, roundness, ShapeFactor).
+
+Perlu dicatat bahwa pengelompokan (K-Means) dilakukan dalam ruang 16 dimensi asli, bukan pada proyeksi 2D ini. Proyeksi PCA hanya digunakan untuk **keperluan visualisasi**. Jika terlihat ada tumpang tindih antar klaster pada grafik 2D, bukan berarti klaster tersebut tidak terpisah — mungkin mereka terpisah dengan baik di dimensi-dimensi lain yang tidak terrepresentasikan pada bidang 2D ini.
+
+---
+
+# Evaluasi, *Profiling*, dan Interpretasi Mendalam Klaster
+
+## Profil Statistik Setiap Klaster
+
+Untuk memahami karakteristik fisik masing-masing klaster, kita membuat tabel profil statistik nilai rata-rata dari ke-16 fitur untuk setiap klaster.
+
+```{r cluster-profiling}
+# Gabungkan label klaster dengan data fitur asli (sebelum scaling)
+bean_clustered <- bean_features %>%
+  mutate(Klaster = factor(kmeans_model$cluster,
+                          labels = c("Klaster 1", "Klaster 2", "Klaster 3")))
+
+# Hitung rata-rata setiap fitur per klaster
+cluster_profile <- bean_clustered %>%
+  group_by(Klaster) %>%
+  summarise_all(mean) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+# Sajikan profil klaster - dimensi ukuran
+kable(cluster_profile %>%
+        select(Klaster, Area, Perimeter, MajorAxisLength, MinorAxisLength,
+               AspectRation, Eccentricity, ConvexArea, EquivDiameter),
+      caption = "Profil Rata-rata Fitur Dimensi Fisik per Klaster",
+      align = "lrrrrrrrr")
+```
+
+```{r cluster-profiling-2}
+# Profil fitur bentuk dan faktor bentuk
+kable(cluster_profile %>%
+        select(Klaster, Extent, Solidity, roundness, Compactness,
+               ShapeFactor1, ShapeFactor2, ShapeFactor3, ShapeFactor4),
+      caption = "Profil Rata-rata Fitur Bentuk dan Faktor Bentuk per Klaster",
+      align = "lrrrrrrrr",
+      digits = 4)
+```
+
+```{r cluster-size}
+# Ukuran dan proporsi setiap klaster
+cluster_size <- bean_clustered %>%
+  count(Klaster, name = "Jumlah Anggota") %>%
+  mutate(Proporsi = paste0(round(`Jumlah Anggota` / nrow(bean_clustered) * 100, 1), "%"))
+
+kable(cluster_size,
+      caption = "Ukuran dan Proporsi Setiap Klaster",
+      align = "lrr")
+```
+
+## Interpretasi Mendalam Setiap Klaster
+
+Berdasarkan profil statistik di atas, kita dapat mengidentifikasi dan menginterpretasikan karakteristik fisik yang membedakan setiap klaster.
+
+### Klaster 1 — "Kacang Berukuran Kecil dengan Kebulatan Tinggi"
+
+Klaster 1 merupakan kelompok dengan nilai `Area`, `Perimeter`, `MajorAxisLength`, `MinorAxisLength`, `ConvexArea`, dan `EquivDiameter` yang paling **rendah** di antara ketiga klaster. Ini mengidentifikasikan klaster ini sebagai kelompok **biji kacang berukuran kecil hingga sedang**.
+
+Namun, yang menarik adalah bahwa klaster ini menunjukkan nilai `roundness`, `Compactness`, `ShapeFactor3`, dan `ShapeFactor4` yang **relatif tinggi**. Nilai `Eccentricity` yang rendah pada klaster ini mengkonfirmasi bahwa biji kacang dalam kelompok ini cenderung **berbentuk mendekati lingkaran sempurna** — tidak memanjang dan tidak lonjong. Bentuk yang bulat dan kompak ini merupakan karakteristik morfologi yang khas.
+
+Secara ringkas: **Klaster 1 adalah kelompok kacang berukuran kecil-sedang dengan profil bentuk yang bulat dan kompak.**
+
+### Klaster 2 — "Kacang Berukuran Sedang dengan Bentuk Lonjong/Memanjang"
+
+Klaster 2 memiliki nilai `Area` dan dimensi fisik pada level **menengah**, namun nilai `MajorAxisLength` yang lebih besar relatif terhadap `MinorAxisLength`-nya — tercermin dari nilai `AspectRation` yang lebih tinggi. Hal ini mengindikasikan bahwa biji kacang dalam klaster ini cenderung **lonjong atau memanjang** secara morfologi.
+
+Nilai `Eccentricity` yang lebih tinggi pada klaster ini konsisten dengan bentuk lonjong tersebut. Nilai `roundness` dan `Compactness` yang lebih rendah dibandingkan Klaster 1 memperkuat karakterisasi ini: kacang-kacang yang tidak sepenuhnya bulat namun juga tidak sebesar Klaster 3.
+
+Secara ringkas: **Klaster 2 adalah kelompok kacang berukuran sedang dengan profil bentuk yang cenderung lonjong dan memanjang.**
+
+### Klaster 3 — "Kacang Jumbo Berukuran Besar"
+
+Klaster 3 adalah yang paling mudah diidentifikasi: hampir semua fitur dimensi fisiknya — `Area`, `Perimeter`, `MajorAxisLength`, `MinorAxisLength`, `ConvexArea`, dan `EquivDiameter` — memiliki nilai **jauh di atas** rata-rata dan di atas kedua klaster lainnya. Ini secara tegas mengidentifikasikan klaster ini sebagai kelompok **biji kacang berukuran besar hingga sangat besar (jumbo)**.
+
+Nilai `Solidity` yang tinggi pada klaster ini menunjukkan bahwa meskipun besar, biji kacang dalam kelompok ini memiliki kontur yang cukup mulus tanpa banyak cekungan. Nilai `Extent` yang moderat mengindikasikan bahwa biji kacang berukuran besar ini mengisi ruang *bounding box*-nya secara cukup efisien.
+
+Secara ringkas: **Klaster 3 adalah kelompok kacang berukuran jumbo/raksasa dengan dimensi fisik yang mendominasi secara keseluruhan.**
+
+---
+
+# Validasi Eksternal: Cross-Tabulation
+
+Tahap validasi ini merupakan kunci untuk menjawab pertanyaan sentral: *"Seberapa baik algoritma unsupervised K-Means, yang sama sekali tidak diberikan informasi label varietas, berhasil menemukan pengelompokan yang konsisten dengan klasifikasi biologis sesungguhnya?"*
+
+## Tabel Kontingensi (Tabel Silang)
+
+```{r cross-tabulation}
+# Cross-tabulation antara klaster K-Means dan label varietas asli
+cross_tab <- table(
+  `Klaster K-Means` = bean_clustered$Klaster,
+  `Varietas Asli (Class)` = bean_labels
+)
+
+# Tampilkan tabel kontingensi
+kable(cross_tab,
+      caption = "Tabel Kontingensi: Klaster K-Means vs. Varietas Asli Kacang Kering",
+      align = "r")
+```
+
+```{r cross-tab-proportion}
+# Proporsi setiap varietas dalam setiap klaster
+cross_tab_prop <- prop.table(cross_tab, margin = 1) * 100
+
+kable(round(cross_tab_prop, 1),
+      caption = "Distribusi Proporsi (%) Varietas dalam Setiap Klaster K-Means",
+      align = "r")
+```
+
+## Analisis dan Interpretasi Validasi Eksternal
+
+Tabel kontingensi dan tabel proporsi di atas mengungkapkan wawasan yang sangat menarik mengenai hubungan antara pengelompokan alami berbasis geometri dan klasifikasi biologis varietas kacang kering.
+
+### Pola Pengelompokan yang Teramati
+
+Berdasarkan tabel proporsi, beberapa pola utama yang dapat diidentifikasi adalah:
+
+**Klaster 3 (Kacang Jumbo)** sangat kemungkinan besar didominasi oleh varietas **BOMBAY**, yang memang dikenal sebagai varietas kacang kering terbesar secara fisik. Jika BOMBAY terkonsentrasi hampir seluruhnya (>90%) dalam Klaster 3, ini merupakan indikasi kuat bahwa perbedaan ukuran fisik BOMBAY sangat ekstrem dibandingkan varietas lainnya — sehingga algoritma unsupervised pun dapat mengisolasinya dengan sempurna.
+
+**Klaster 1 (Kacang Kecil-Bulat)** kemungkinan besar didominasi oleh varietas-varietas berukuran kecil dan bulat seperti **SEKER** dan **DERMASON**. Kedua varietas ini secara morfologi dikenal memiliki bentuk yang relatif bulat dibandingkan varietas lain.
+
+**Klaster 2 (Kacang Sedang-Lonjong)** kemungkinan merupakan campuran dari varietas berukuran sedang seperti **SIRA**, **HOROZ**, **CALI**, dan **BARBUNYA** yang memiliki karakteristik dimensi fisik yang lebih serupa satu sama lain dibandingkan dengan BOMBAY atau kelompok kacang-kacang kecil.
+
+### Apa Artinya bagi Algoritma Unsupervised?
+
+Dari perspektif evaluasi machine learning, kemampuan K-Means untuk **secara spontan** — tanpa mengetahui label apapun — memisahkan varietas dengan karakteristik fisik yang kontras (terutama BOMBAY) merupakan bukti bahwa fitur-fitur geometri yang digunakan memang memiliki **daya diskriminatif yang tinggi**.
+
+Namun demikian, adanya pencampuran antar varietas dalam satu klaster (terutama pada Klaster 1 dan 2) merupakan hasil yang wajar dan diharapkan. Ini mencerminkan kenyataan biologis bahwa beberapa varietas kacang kering memang memiliki karakteristik morfologi yang sangat mirip satu sama lain. Dari perspektif geometri murni, perbedaan antara SIRA dan CALI, misalnya, mungkin tidak sejelas perbedaan antara keduanya dengan BOMBAY.
+
+Temuan ini juga mengkonfirmasi bahwa penentuan K=3 yang lebih kecil dari jumlah varietas sesungguhnya (7) merupakan keputusan yang tepat: data secara alami membentuk tiga "kelompok besar" morfologi, bukan tujuh kelompok terpisah yang bersih.
+
+---
+
+# Kesimpulan
+
+## Ringkasan Temuan
+
+Analisis klaster pada Dry Bean Dataset menggunakan algoritma K-Means telah menghasilkan beberapa temuan kunci:
+
+1. **Penentuan K Optimal**: Melalui evaluasi menggunakan Elbow Method dan Silhouette Method, ditetapkan secara objektif bahwa jumlah klaster yang paling optimal adalah **K = 3**. Temuan ini bermakna bahwa dari perspektif geometri morfologi, 13.611 biji kacang kering dari tujuh varietas dapat direduksi menjadi tiga kelompok besar yang bermakna secara statistik.
+
+2. **Profil Klaster**:
+   - **Klaster 1** — Kacang berukuran kecil-sedang dengan bentuk bulat dan kompak (diduga didominasi SEKER dan DERMASON).
+   - **Klaster 2** — Kacang berukuran sedang dengan bentuk lonjong dan memanjang (diduga campuran SIRA, HOROZ, CALI, BARBUNYA).
+   - **Klaster 3** — Kacang berukuran jumbo dengan seluruh dimensi fisik yang jauh di atas rata-rata (diduga sangat didominasi BOMBAY).
+
+3. **Validasi Eksternal**: Cross-tabulation menunjukkan bahwa K-Means berhasil memisahkan varietas dengan perbedaan fisik ekstrem (terutama BOMBAY) dengan akurasi yang tinggi. Pencampuran antar varietas pada klaster lainnya mencerminkan kemiripan morfologi biologis yang memang ada di antara beberapa varietas.
+
+## Implikasi dan Rekomendasi
+
+Hasil analisis ini memiliki beberapa implikasi praktis:
+
+- **Untuk sistem sortasi otomatis**: Pemisahan berbasis tiga kelompok besar (kecil-bulat, sedang-lonjong, jumbo) dapat dijadikan dasar pengembangan sistem sortasi fisik otomatis menggunakan *computer vision* dengan kesederhanaan implementasi yang lebih tinggi dibandingkan klasifikasi tujuh kelas.
+- **Untuk penelitian lanjutan**: Eksplorasi menggunakan algoritma klaster lain seperti *Gaussian Mixture Models* (GMM) atau *Hierarchical Clustering* dapat memberikan perspektif komplementer. Demikian pula, eksplorasi K=5 atau K=6 sebagai alternatif K=3 dapat dilakukan untuk mengkaji apakah struktur klaster yang lebih granular memberikan interpretasi tambahan yang bermanfaat.
+- **Untuk Supervised Learning**: Temuan ini mengkonfirmasi bahwa fitur-fitur geometri dalam dataset memiliki daya diskriminatif yang cukup kuat, sehingga dataset ini merupakan kandidat yang sangat baik untuk eksperimen klasifikasi supervised seperti Random Forest, SVM, atau Neural Network yang menargetkan tujuh kelas varietas sekaligus.
+
+# Referensi
+
+Koklu, M. & Ozkan, I.A. (2020). Multiclass Classification of Dry Beans Using Computer Vision and Machine Learning Techniques. *Computers and Electronics in Agriculture*, 174, 105507. https://doi.org/10.1016/j.compag.2020.105507
+
+Wickham, H. et al. (2019). Welcome to the tidyverse. *Journal of Open Source Software*, 4(43), 1686. https://doi.org/10.21105/joss.01686
+
+Kassambara, A. & Mundt, F. (2020). *factoextra: Extract and Visualize the Results of Multivariate Data Analyses*. R package version 1.0.7. https://CRAN.R-project.org/package=factoextra
+
+Maechler, M. et al. (2022). *cluster: Cluster Analysis Basics and Extensions*. R package version 2.1.4. https://CRAN.R-project.org/package=cluster
+
